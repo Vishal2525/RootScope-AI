@@ -6,9 +6,12 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
-# Import our hands-on assignment functions.
+# Day 1 imports
 from log_parser import parse_log
 from trace_utils import group_by_trace
+
+# NEW: Day 2 import
+from search_api import create_search_router
 
 
 app = FastAPI(title="RootScope AI")
@@ -18,14 +21,12 @@ app = FastAPI(title="RootScope AI")
 # 1. INCIDENT MODELS
 # =============================================
 
-# Data received from the client.
 class IncidentCreate(BaseModel):
     title: str = Field(min_length=3)
     service: str = Field(min_length=1)
     severity: Literal["low", "medium", "high", "critical"]
 
 
-# Complete incident with server-generated fields.
 class Incident(IncidentCreate):
     id: str
     created_at: datetime
@@ -35,7 +36,6 @@ class Incident(IncidentCreate):
 # 2. LOG MODELS
 # =============================================
 
-# Structured log received from the client.
 class LogCreate(BaseModel):
     timestamp: datetime
     service: str = Field(min_length=1)
@@ -44,7 +44,6 @@ class LogCreate(BaseModel):
     trace_id: str | None = None
 
     # Validate timezone information.
-    # Prevents errors when sorting timestamps.
     @field_validator("timestamp")
     @classmethod
     def validate_timestamp(cls, value: datetime):
@@ -57,13 +56,11 @@ class LogCreate(BaseModel):
         return value
 
 
-# Complete stored log.
 class LogEntry(LogCreate):
     id: str
     incident_id: str
 
 
-# Model for receiving raw text logs.
 class RawLogCreate(BaseModel):
     raw_log: str
     trace_id: str | None = None
@@ -73,10 +70,10 @@ class RawLogCreate(BaseModel):
 # 3. TEMPORARY IN-MEMORY STORAGE
 # =============================================
 
-# Maps incident ID to incident details.
+# Incident ID -> Incident object
 incidents: dict[str, Incident] = {}
 
-# Maps incident ID to its associated logs.
+# Incident ID -> List of logs
 logs: dict[str, list[LogEntry]] = {}
 
 
@@ -86,7 +83,6 @@ logs: dict[str, list[LogEntry]] = {}
 
 def require_incident(incident_id: str) -> Incident:
 
-    # Check whether the incident exists.
     if incident_id not in incidents:
         raise HTTPException(
             status_code=404,
@@ -101,17 +97,17 @@ def store_log(
     payload: LogCreate
 ) -> LogEntry:
 
-    # Verify the incident before storing a log.
+    # Verify incident before storing the log.
     require_incident(incident_id)
 
-    # Generate a unique log ID.
+    # Generate a complete LogEntry object.
     log = LogEntry(
         id=str(uuid4()),
         incident_id=incident_id,
         **payload.model_dump()
     )
 
-    # Associate the log with its incident.
+    # Store log under its incident.
     logs[incident_id].append(log)
 
     return log
@@ -141,14 +137,14 @@ def create_incident(payload: IncidentCreate):
     # Generate a unique incident ID.
     incident_id = str(uuid4())
 
-    # Create the complete incident object.
+    # Create complete incident object.
     incident = Incident(
         id=incident_id,
         created_at=datetime.now(timezone.utc),
         **payload.model_dump()
     )
 
-    # Save incident in temporary storage.
+    # Store incident.
     incidents[incident_id] = incident
 
     # Initialize an empty log list.
@@ -184,7 +180,6 @@ def add_log(
     payload: LogCreate
 ):
 
-    # Reuse common storage logic.
     return store_log(incident_id, payload)
 
 
@@ -209,7 +204,7 @@ def get_logs(incident_id: str):
 
 
 # =============================================
-# 10. ADD RAW LOG — HANDS-ON ASSIGNMENT
+# 10. ADD RAW LOG
 # =============================================
 
 @app.post(
@@ -222,16 +217,16 @@ def add_raw_log(
     payload: RawLogCreate
 ):
 
-    # STEP 1: Check if incident exists.
+    # STEP 1: Verify incident.
     require_incident(incident_id)
 
     try:
 
-        # STEP 2: Convert raw text into a dictionary.
+        # STEP 2: Parse raw log.
         parsed = parse_log(payload.raw_log)
 
-        # STEP 3: Convert dictionary into
-        # a validated Pydantic model.
+        # STEP 3: Convert parsed dictionary
+        # into a validated Pydantic model.
         structured_log = LogCreate(
             **parsed,
             trace_id=payload.trace_id
@@ -239,14 +234,13 @@ def add_raw_log(
 
     except ValueError as exc:
 
-        # STEP 4: Return HTTP 422 for malformed logs.
+        # STEP 4: Handle invalid raw logs.
         raise HTTPException(
             status_code=422,
             detail=str(exc)
         ) from exc
 
-    # STEP 5: Store the structured log.
-    # Reuse the same logic as add_log().
+    # STEP 5: Store validated log.
     return store_log(
         incident_id,
         structured_log
@@ -263,12 +257,33 @@ def add_raw_log(
 )
 def get_traces(incident_id: str):
 
-    # STEP 1: Check if incident exists.
+    # Verify incident.
     require_incident(incident_id)
 
-    # STEP 2: Fetch all logs of this incident.
+    # Fetch associated logs.
     incident_logs = logs[incident_id]
 
-    # STEP 3: Group logs using our utility function.
-    # Every group is sorted chronologically.
+    # Group logs by trace ID.
     return group_by_trace(incident_logs)
+
+
+# =============================================
+# 12. DAY 2 - HYBRID EVIDENCE RETRIEVAL
+# =============================================
+
+# Pass the existing get_logs function to
+# our Day 2 search router.
+#
+# The router internally performs:
+#
+# 1. Evidence preparation
+# 2. BM25 keyword search
+# 3. Dense vector search using Qdrant
+# 4. Reciprocal Rank Fusion (RRF)
+# 5. Cross-Encoder reranking
+# 6. Return top-K relevant evidence
+
+search_router = create_search_router(get_logs)
+
+# Register Day 2 endpoints with FastAPI.
+app.include_router(search_router)
