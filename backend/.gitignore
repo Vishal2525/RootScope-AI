@@ -1,0 +1,49 @@
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python virtual environments
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Testing and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Python build artifacts
+build/
+dist/
+*.egg-info/
+
+# AI model caches
+.cache/
+huggingface_cache/
+model_cache/
+
+# Qdrant runtime storage
+qdrant_storage/
+qdrant_snapshots/
+
+# Runtime logs and local databases
+*.log
+*.db
+*.sqlite3
+
+# Frontend dependencies (for Day 7)
+node_modules/
+.next/
+
+# IDE settings
+.vscode/
+.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db

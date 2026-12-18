@@ -1,0 +1,4 @@
+# Install in the existing Day 1/Day 2 virtual environment.
+# Day 3 uses the existing FastAPI, Pydantic v2 and httpx dependencies.
+httpx>=0.27,<1
+python-dotenv>=1,<2

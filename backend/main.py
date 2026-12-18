@@ -1,17 +1,25 @@
-
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, field_validator
+
+# NEW: Day 3 - Load the existing backend/.env configuration.
+# Existing shell environment variables take precedence.
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 # Day 1 imports
 from log_parser import parse_log
 from trace_utils import group_by_trace
 
-# NEW: Day 2 import
+# Day 2 import
 from search_api import create_search_router
+
+# NEW: Day 3 import
+from investigation_api import create_investigation_router
 
 
 app = FastAPI(title="RootScope AI")
@@ -287,3 +295,24 @@ search_router = create_search_router(get_logs)
 
 # Register Day 2 endpoints with FastAPI.
 app.include_router(search_router)
+
+
+# =============================================
+# 13. DAY 3 - EVIDENCE-GROUNDED LLM INVESTIGATION
+# =============================================
+
+# Pass the existing get_logs function to the Day 3 router.
+#
+# The router internally performs:
+#
+# 1. Retrieve existing incident logs
+# 2. Reuse the Day 2 hybrid retrieval engine
+# 3. Prepare evidence and grounded prompts
+# 4. Generate root-cause hypotheses with the LLM
+# 5. Validate structured output and evidence citations
+# 6. Store the latest valid analysis and its evidence
+
+investigation_router = create_investigation_router(get_logs)
+
+# Register Day 3 investigation endpoints with FastAPI.
+app.include_router(investigation_router)
