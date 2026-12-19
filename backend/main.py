@@ -316,3 +316,7 @@ investigation_router = create_investigation_router(get_logs)
 
 # Register Day 3 investigation endpoints with FastAPI.
 app.include_router(investigation_router)
+
+from day4_api import create_day4_router
+
+app.include_router(create_day4_router(get_logs))

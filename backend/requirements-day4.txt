@@ -1,0 +1,4 @@
+# Install into the existing Day 1-3 virtual environment.
+langgraph>=1,<2
+langgraph-checkpoint-sqlite>=3,<4
+mcp>=1.12,<2
