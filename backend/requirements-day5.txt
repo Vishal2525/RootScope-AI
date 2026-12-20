@@ -1,0 +1,9 @@
+# Core uses existing FastAPI + Pydantic v2; install optional packages as needed.
+fastapi
+pydantic>=2,<3
+httpx
+# Optional external integrations:
+# langsmith
+# ragas
+# openai
+# deepeval

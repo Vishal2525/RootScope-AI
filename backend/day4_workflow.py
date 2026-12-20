@@ -1,7 +1,8 @@
-"""Additive Day 4 orchestration over Day 1-3 contracts."""
+"""Day 4 orchestration with Day 5 node-level observability."""
 import hashlib
 import json
 from dataclasses import asdict
+from functools import wraps
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
@@ -16,6 +17,9 @@ from investigator import investigate, redact
 from llm_client import (InvalidModelOutput, ProviderFailure,
                         ProviderTimeout, ProviderConfigurationError)
 from day4_tools import collect_ids, ToolFailure
+
+# DAY 5: Metadata-only spans. Never include prompts, IDs or secrets in names.
+from day5_observability import span
 
 MAX_ATTEMPTS = 3
 MAX_DOCUMENTS = 96
@@ -96,14 +100,27 @@ class RunState(TypedDict):
     report: NotRequired[dict]
 
 
+def traced_node(name):
+    """Trace an ordinary graph node; approval interrupt is handled separately."""
+    def decorate(fn):
+        @wraps(fn)
+        def wrapped(state):
+            with span(name):
+                return fn(state)
+        return wrapped
+    return decorate
+
+
 def make_graph(checkpointer, root, retriever_factory, llm_factory,
                tool_reader=collect_ids):
 
+    @traced_node("agent_node_gather")
     def gather(state):
         # Confirm snapshot exists and belongs to this incident.
         load_docs(root, state)
         return {"status": "running"}
 
+    @traced_node("agent_node_retrieve")
     def retrieve(state):
         attempt = state["attempts"] + 1
         # Later searches broaden the original question with missing evidence.
@@ -113,23 +130,33 @@ def make_graph(checkpointer, root, retriever_factory, llm_factory,
         calls = []
         try:
             path = scope_path(root, state["run_id"])
-            ids, calls = tool_reader(path, state["incident_id"], query)
-            by_id = load_docs(root, state)
+            # A raised ToolFailure marks the MCP child span as failed.
+            with span("agent_mcp_read"):
+                ids, calls = tool_reader(path, state["incident_id"], query)
+            with span("agent_snapshot_load"):
+                by_id = load_docs(root, state)
             # Reject fabricated IDs, and independently recheck scope.
-            if any(i not in by_id for i in ids):
-                raise ToolFailure([*calls, {
-                    "tool": "host_validation", "result": "error"
-                }])
-            candidates = [by_id[i] for i in ids if (
-                by_id[i].source == "runbook" or
-                (by_id[i].source == "log" and
-                 by_id[i].metadata.get("incident_id") ==
-                 state["incident_id"])
-            )]
-            hits = retriever_factory().search(
-                query, candidates, top_k=min(5 * attempt, 15),
-                candidate_k=30, rerank=True
-            ) if candidates else []
+            with span("agent_mcp_scope_validation"):
+                if any(i not in by_id for i in ids):
+                    raise ToolFailure([*calls, {
+                        "tool": "host_validation", "result": "error"
+                    }])
+                candidates = [by_id[i] for i in ids if (
+                    by_id[i].source == "runbook" or
+                    (by_id[i].source == "log" and
+                     by_id[i].metadata.get("incident_id") ==
+                     state["incident_id"])
+                )]
+            if candidates:
+                with span("agent_retriever_initialization"):
+                    retriever = retriever_factory()
+                with span("agent_hybrid_search"):
+                    hits = retriever.search(
+                        query, candidates, top_k=min(5 * attempt, 15),
+                        candidate_k=30, rerank=True
+                    )
+            else:
+                hits = []
             # Deduplicate by stable evidence ID; retain earlier observations.
             merged = {h["id"]: h for h in state["hits"]}
             for hit in hits:
@@ -140,6 +167,8 @@ def make_graph(checkpointer, root, retriever_factory, llm_factory,
                     "rrf_score": hit.rrf_score,
                     "rerank_score": hit.rerank_score
                 }
+            # Preserve actual tool-reader events; do not infer authorization
+            # from success or add fabricated tool calls.
             return {
                 "attempts": attempt, "tool_error": False,
                 "hits": list(merged.values()),
@@ -159,6 +188,7 @@ def make_graph(checkpointer, root, retriever_factory, llm_factory,
             ]
         }
 
+    @traced_node("agent_node_analyze")
     def analyze(state):
         if state["tool_error"]:
             return {}  # Skip model inference when retrieval failed.
@@ -168,10 +198,11 @@ def make_graph(checkpointer, root, retriever_factory, llm_factory,
             **{k: v for k, v in item.items() if k != "id"}
         ) for item in state["hits"]]
         try:
-            result = investigate(
-                state["incident_id"], state["question"],
-                hits, llm_factory
-            )
+            with span("agent_investigator_call"):
+                result = investigate(
+                    state["incident_id"], state["question"],
+                    hits, llm_factory
+                )
             # Bounded, sanitized Day 3 evidence snapshot belongs to report.
             return {"analysis": result.model_dump(mode="json")}
         except (InvalidModelOutput, ProviderFailure, ProviderTimeout,
@@ -183,6 +214,7 @@ def make_graph(checkpointer, root, retriever_factory, llm_factory,
                         "attempt": state["attempts"]
                     }]}
 
+    @traced_node("agent_route")
     def route(state) -> Literal["retrieve", "propose", "partial"]:
         if (not state["tool_error"] and
                 (state.get("analysis") or {}).get("status") ==
@@ -192,6 +224,7 @@ def make_graph(checkpointer, root, retriever_factory, llm_factory,
             return "retrieve"
         return "partial"
 
+    @traced_node("agent_node_propose")
     def propose(state):
         a = state["analysis"]
         plan = {
@@ -213,19 +246,23 @@ def make_graph(checkpointer, root, retriever_factory, llm_factory,
         proposal = state["proposal"]
         # No external side effects before interrupt; node re-enters on resume.
         decision = interrupt(proposal)
-        if (decision["approval_id"] != proposal["approval_id"] or
-                decision["digest"] != proposal["digest"] or
-                decision["actor"] != "approver" or
-                decision["choice"] not in ("approve", "reject") or
-                datetime.fromisoformat(decision["decided_at"]) >
-                datetime.fromisoformat(proposal["expires_at"])):
-            raise ValueError("Invalid persisted decision")
-        return {
-            "decision": decision,
-            "status": "approved" if decision["choice"] == "approve"
-            else "rejected"
-        }
+        # interrupt() deliberately remains OUTSIDE a span: its first invocation
+        # suspends the node, and that is not a failure. On resume, trace checks.
+        with span("agent_approval_validation"):
+            if (decision["approval_id"] != proposal["approval_id"] or
+                    decision["digest"] != proposal["digest"] or
+                    decision["actor"] != "approver" or
+                    decision["choice"] not in ("approve", "reject") or
+                    datetime.fromisoformat(decision["decided_at"]) >
+                    datetime.fromisoformat(proposal["expires_at"])):
+                raise ValueError("Invalid persisted decision")
+            return {
+                "decision": decision,
+                "status": "approved" if decision["choice"] == "approve"
+                else "rejected"
+            }
 
+    @traced_node("agent_node_finalize")
     def finalize(state):
         return {"report": {
             "outcome": state["status"],
@@ -235,6 +272,7 @@ def make_graph(checkpointer, root, retriever_factory, llm_factory,
             "remediation_executed": False
         }}
 
+    @traced_node("agent_node_partial")
     def partial(state):
         return {"status": "partial_result", "report": {
             "outcome": "partial_result",

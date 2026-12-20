@@ -1,0 +1,23 @@
+{
+  "top_k": 3,
+  "expected": {
+    "case_id": "payment-001",
+    "question": "Why did payment fail?",
+    "reference": "The database connection timed out, causing the payment request to fail.",
+    "relevant_ids": ["log-1", "log-2"],
+    "expected_tools": ["inspect_database"],
+    "allowed_tools": ["inspect_database"],
+    "restricted_tools": []
+  },
+  "actual": {
+    "case_id": "payment-001",
+    "retrieved": [
+      {"id":"log-1","text":"Database connection timed out."},
+      {"id":"log-2","text":"Payment failed due to connection timeout."},
+      {"id":"log-3","text":"User profile updated."}
+    ],
+    "answer":"Payment failed because the database connection timed out. CPU reached 100%.",
+    "citations":["log-1","log-2"],
+    "tool_events":[{"tool":"inspect_database","authorized":true}]
+  }
+}

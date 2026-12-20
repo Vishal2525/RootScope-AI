@@ -6,6 +6,8 @@ from uuid import uuid4
 from pydantic import ValidationError
 from investigation_models import EvidenceSource, ModelAnalysis, InvestigationResponse
 from llm_client import InvalidModelOutput, LLMClient
+# Day 5 - Observability
+from day5_observability import span
 
 PROMPT_VERSION = "rootscope-investigator-v1"
 # Teaching-only detector for obvious secrets. NOT a production DLP policy.
@@ -89,33 +91,106 @@ def validate_citations(result, sources):
             raise InvalidModelOutput("Duplicate citations")
 
 def investigate(incident_id, question, hits, llm_factory):
-    # An empty or weak retrieval should never trigger a guess or paid inference.
-    sources = make_sources(incident_id, hits)
-    model_id = None
-    if not enough_observed_evidence(hits, sources):
-        result = ModelAnalysis(
-            status="insufficient_evidence",
-            summary="No sufficiently matching observed warning or error was retrieved.",
-            hypotheses=[],
-            missing_evidence=["Relevant incident logs and correlated telemetry"],
-            recommended_checks=["Inspect the failing request's trace and relevant service logs."],
-            risk_level="unknown",
-        )
-    else:
-        llm: LLMClient = llm_factory()
-        system, user = build_prompt(question, sources, incident_id)
-        raw = llm.generate(system, user)
-        if not isinstance(raw, str) or len(raw) > 32000:
-            raise InvalidModelOutput("Invalid response length")
-        try:
-            result = ModelAnalysis.model_validate_json(raw)
-        except ValidationError:
-            raise InvalidModelOutput("Response did not match investigation schema") from None
-        validate_citations(result, sources)
-        model_id = llm.model_id
-    # The server adds identity and the snapshot; the model cannot forge them.
-    return InvestigationResponse(
-        **result.model_dump(), incident_id=incident_id,
-        analysis_id=str(uuid4()), created_at=datetime.now(timezone.utc).isoformat(),
-        model_id=model_id, prompt_version=PROMPT_VERSION, evidence=sources,
-    )
+
+    # DAY 5: Parent span for the complete investigation.
+    with span("investigation"):
+
+        # STEP 1: Prepare and redact retrieved evidence.
+        with span("evidence_preparation"):
+
+            sources = make_sources(incident_id, hits)
+
+        model_id = None
+
+        # STEP 2: Check evidence sufficiency.
+        with span("evidence_sufficiency_check"):
+
+            sufficient = enough_observed_evidence(
+                hits, sources
+            )
+
+        if not sufficient:
+
+            # No LLM inference when evidence is insufficient.
+            with span("abstention"):
+
+                result = ModelAnalysis(
+                    status="insufficient_evidence",
+                    summary=(
+                        "No sufficiently matching observed "
+                        "warning or error was retrieved."
+                    ),
+                    hypotheses=[],
+                    missing_evidence=[
+                        "Relevant incident logs and "
+                        "correlated telemetry"
+                    ],
+                    recommended_checks=[
+                        "Inspect the failing request's "
+                        "trace and relevant service logs."
+                    ],
+                    risk_level="unknown",
+                )
+
+        else:
+
+            # STEP 3: Initialize the LLM client.
+            with span("llm_initialization"):
+
+                llm: LLMClient = llm_factory()
+
+            # STEP 4: Prepare the grounded prompt.
+            with span("prompt_construction"):
+
+                system, user = build_prompt(
+                    question, sources, incident_id
+                )
+
+            # STEP 5: Generate investigation using LLM.
+            with span("llm_generation"):
+
+                raw = llm.generate(system, user)
+
+            # STEP 6: Validate structured response.
+            with span("structured_output_validation"):
+
+                if not isinstance(raw, str) or len(raw) > 32000:
+
+                    raise InvalidModelOutput(
+                        "Invalid response length"
+                    )
+
+                try:
+
+                    result = ModelAnalysis.model_validate_json(
+                        raw
+                    )
+
+                except ValidationError:
+
+                    raise InvalidModelOutput(
+                        "Response did not match "
+                        "investigation schema"
+                    ) from None
+
+            # STEP 7: Validate evidence citations.
+            with span("citation_validation"):
+
+                validate_citations(result, sources)
+
+            model_id = llm.model_id
+
+        # STEP 8: Construct final response.
+        with span("response_construction"):
+
+            return InvestigationResponse(
+                **result.model_dump(),
+                incident_id=incident_id,
+                analysis_id=str(uuid4()),
+                created_at=datetime.now(
+                    timezone.utc
+                ).isoformat(),
+                model_id=model_id,
+                prompt_version=PROMPT_VERSION,
+                evidence=sources,
+            )
