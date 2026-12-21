@@ -1,7 +1,7 @@
 """RootScope AI Day 1-3 live HTTP smoke test.
 
 Run this file in another terminal while the existing Uvicorn server is running.
-It creates two new synthetic incidents in the app's in-memory store. The default
+It creates two new synthetic incidents in PostgreSQL. The default
 run calls the real search and LLM endpoints through the server, using the
 server's existing models and configuration. No API key is needed in this file.
 
@@ -11,6 +11,8 @@ Usage:
     python rootscope_smoke_test.py --skip-llm  # optional: skips live generation
 """
 import argparse
+import getpass
+import os
 import json
 import sys
 import time
@@ -207,12 +209,14 @@ def run(t, skip_llm=False):
              and abstain["model_id"] is None and abstain["hypotheses"] == [])
     t.call("Reject investigation for missing incident", "POST",
            "/incidents/nonexistent-smoke-test/investigate", 404, query)
-    print("\nTest incidents remain in the running app's in-memory store.")
+    print("\nTest incidents remain in PostgreSQL after restart.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
+    parser.add_argument("--org", default=os.getenv("ROOTSCOPE_SMOKE_ORG", "rootscope"))
+    parser.add_argument("--email", default=os.getenv("ROOTSCOPE_SMOKE_EMAIL", "engineer@example.com"))
     parser.add_argument("--timeout", type=float, default=180,
                         help="HTTP timeout in seconds; first model load can be slow")
     parser.add_argument("--skip-llm", action="store_true",
@@ -225,6 +229,15 @@ def main():
                       trust_env=False) as client:
         t = SmokeTest(client)
         try:
+            t.call("Missing token rejected", "GET", "/incidents", 401)
+            password = getpass.getpass(f"Password for {args.email} in {args.org}: ")
+            # Do not print the login response or token.
+            login = client.post("/auth/login", json={"organization_slug": args.org,
+                                "email": args.email, "password": password})
+            require(login.status_code == 200, f"Login failed: HTTP {login.status_code}")
+            client.headers["Authorization"] = "Bearer " + login.json()["access_token"]
+            print("PASS Login successful")
+            t.call("Current user", "GET", "/auth/me", 200)
             run(t, args.skip_llm)
         except (SmokeTestError, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             print(f"\nFAIL after {t.passed} checks: {exc}", file=sys.stderr)

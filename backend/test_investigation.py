@@ -159,17 +159,12 @@ class TestInvestigationAPI(unittest.TestCase):
         self.assertEqual(sources, ["log:L2"])
 
     def test_existing_day1_app_if_available(self):
-        # Run after copying into your existing local backend and registering the router.
-        try:
-            import main
-        except ModuleNotFoundError as e:
-            if e.name == "main": self.skipTest("Day 1 main.py is not present")
-            raise
-        previous = main.app.dependency_overrides.copy()
-        main.app.dependency_overrides.update(self.app.dependency_overrides)
-        incident_id = None
-        try:
-            with TestClient(main.app) as client:
+        import tempfile
+        from pathlib import Path
+        from test_day6_support import isolated_backend
+        with tempfile.TemporaryDirectory() as tmp, isolated_backend(Path(tmp)) as backend:
+            backend.app.dependency_overrides.update(self.app.dependency_overrides)
+            with backend.client("engineer") as client:
                 created = client.post("/incidents", json={
                     "title":"Payment timeout", "service":"payment-service", "severity":"high"})
                 self.assertEqual(created.status_code, 201)
@@ -179,13 +174,7 @@ class TestInvestigationAPI(unittest.TestCase):
                 self.assertEqual(ingest.status_code, 201)
                 response = client.post(f"/incidents/{incident_id}/investigate", json={"query":"DB_CONN_TIMEOUT"})
                 self.assertEqual(response.status_code, 200, response.text)
-                self.assertEqual(response.json()["hypotheses"][0]["evidence_ids"],
-                                 ["log:" + ingest.json()["id"]])
-        finally:
-            main.app.dependency_overrides = previous
-            if incident_id:
-                main.incidents.pop(incident_id, None)
-                main.logs.pop(incident_id, None)
+                self.assertEqual(response.json()["hypotheses"][0]["evidence_ids"], ["log:" + ingest.json()["id"]])
 
 if __name__ == "__main__":
     unittest.main()

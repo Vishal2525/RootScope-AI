@@ -10,8 +10,17 @@ from threading import Lock
 
 logger = logging.getLogger("rootscope.day5")
 _current = ContextVar("rootscope_span", default=None)
+_tenant = ContextVar("rootscope_tenant", default=None)
 _lock = Lock()
 _records = deque(maxlen=1000)
+
+@contextmanager
+def tenant_observation(organization_id):
+    token = _tenant.set(str(organization_id))
+    try:
+        yield
+    finally:
+        _tenant.reset(token)
 
 @dataclass(frozen=True)
 class Span:
@@ -39,7 +48,7 @@ def span(operation: str):
         row = {**item.__dict__, "duration_ms": round((perf_counter()-start)*1000, 2),
                "status": status}
         with _lock:
-            _records.append(row)
+            _records.append({**row, "organization_id": _tenant.get()})
         logger.info("span=%s", row)
 
 def snapshot():
@@ -47,8 +56,10 @@ def snapshot():
     with _lock:
         return list(_records)
 
-def metrics():
+def metrics(organization_id=None):
     rows = snapshot()
+    if organization_id is not None:
+        rows = [r for r in rows if r.get("organization_id") == str(organization_id)]
     groups = {}
     for row in rows:
         groups.setdefault(row["operation"], []).append(row)

@@ -35,6 +35,8 @@ def build_evidence(log_entries: Iterable[Any], runbooks=RUNBOOKS) -> list[Eviden
         metadata = {"log_id": str(log["id"]), "incident_id": str(log["incident_id"]),
                     "timestamp": timestamp, "service": log["service"],
                     "level": log["level"], "trace_id": log.get("trace_id"), "kind": "observed"}
+        if log.get("organization_id") is not None:
+            metadata["organization_id"] = str(log["organization_id"])
         # Small chunks help reduce truncation in embedding and reranking models.
         message = str(log["message"])
         parts = [message[i:i+700] for i in range(0, len(message), 600) if i == 0 or i+100 < len(message)] or [""]

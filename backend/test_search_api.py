@@ -67,23 +67,14 @@ def test_rerank_off(client):
     assert all(d["rerank_score"] is None for d in data["results"])
 
 
-def test_actual_day1_integration():
-    # This runs once the files are copied into the existing Day 1 backend.
-    main = pytest.importorskip("main", reason="copy into Day 1 backend to run full integration")
-    previous = main.app.dependency_overrides.copy()
-    main.app.dependency_overrides[get_retriever_factory] = fake_factory
-    try:
-        with TestClient(main.app) as client:
-            created = client.post("/incidents", json={"title":"Payment timeout", "service":"payment-service", "severity":"high"})
-            assert created.status_code == 201
-            incident_id = created.json()["id"]
-            response = client.post(f"/incidents/{incident_id}/logs/raw", json={"raw_log":"2026-12-09T10:00:03Z ERROR payment-service DB_CONN_TIMEOUT", "trace_id":"T1"})
-            assert response.status_code == 201
-            search = client.post(f"/incidents/{incident_id}/search", json={"query":"DB_CONN_TIMEOUT"})
-            assert search.status_code == 200
-            assert search.json()["results"][0]["metadata"]["log_id"] == response.json()["id"]
-    finally:
-        main.app.dependency_overrides = previous
-        if "incident_id" in locals():
-            main.incidents.pop(incident_id, None)
-            main.logs.pop(incident_id, None)
+def test_actual_day1_integration(backend):
+    backend.app.dependency_overrides[get_retriever_factory] = fake_factory
+    with backend.client("engineer") as client:
+        created = client.post("/incidents", json={"title":"Payment timeout", "service":"payment-service", "severity":"high"})
+        assert created.status_code == 201
+        incident_id = created.json()["id"]
+        response = client.post(f"/incidents/{incident_id}/logs/raw", json={"raw_log":"2026-12-09T10:00:03Z ERROR payment-service DB_CONN_TIMEOUT", "trace_id":"T1"})
+        assert response.status_code == 201
+        search = client.post(f"/incidents/{incident_id}/search", json={"query":"DB_CONN_TIMEOUT"})
+        assert search.status_code == 200
+        assert search.json()["results"][0]["metadata"]["log_id"] == response.json()["id"]

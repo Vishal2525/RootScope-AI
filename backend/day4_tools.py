@@ -88,6 +88,8 @@ def serve(snapshot_path: str):
 
                 or d["metadata"]["incident_id"]
                 == incident_id
+                and (scope.get("organization_id") is None or
+                     d["metadata"].get("organization_id") == scope["organization_id"])
             )
         ]
 

@@ -5,25 +5,9 @@ import pytest
 # without manually starting the Uvicorn server.
 from fastapi.testclient import TestClient
 
-# Import the application and temporary data stores.
-from main import app, incidents, logs
-
-
-# Create a client for sending test HTTP requests.
-client = TestClient(app)
-
-
-# ----------------------------------------------
-# FIXTURE: Create a fresh incident for every test
-# ----------------------------------------------
-
 @pytest.fixture
-def incident_id():
-
-    # Clear existing data so previous tests
-    # do not interfere with the current test.
-    incidents.clear()
-    logs.clear()
+def incident_id(secure_client):
+    client = secure_client
 
     # Create a sample incident using the API.
     response = client.post(
@@ -46,7 +30,8 @@ def incident_id():
 # TEST 1: Raw log ingestion
 # ----------------------------------------------
 
-def test_raw_ingestion(incident_id):
+def test_raw_ingestion(incident_id, secure_client):
+    client = secure_client
 
     # Construct the endpoint using the incident ID.
     path = f"/incidents/{incident_id}/logs"
@@ -81,7 +66,8 @@ def test_raw_ingestion(incident_id):
 # TEST 2: Invalid raw log
 # ----------------------------------------------
 
-def test_invalid_raw(incident_id):
+def test_invalid_raw(incident_id, secure_client):
+    client = secure_client
 
     path = f"/incidents/{incident_id}/logs"
 
@@ -104,7 +90,8 @@ def test_invalid_raw(incident_id):
 # TEST 3: Incident does not exist
 # ----------------------------------------------
 
-def test_missing_incident(incident_id):
+def test_missing_incident(incident_id, secure_client):
+    client = secure_client
 
     # Send a valid log to a nonexistent incident.
     response = client.post(
@@ -125,7 +112,8 @@ def test_missing_incident(incident_id):
 # TEST 4: Trace grouping and chronological order
 # ----------------------------------------------
 
-def test_trace_grouping(incident_id):
+def test_trace_grouping(incident_id, secure_client):
+    client = secure_client
 
     path = f"/incidents/{incident_id}"
 

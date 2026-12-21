@@ -44,7 +44,7 @@ def scope_path(root: Path, run_id: str):
     return root / (str(UUID(run_id)) + ".json")
 
 
-def save_scope(root, run_id, incident_id, logs):
+def save_scope(root, run_id, incident_id, logs, organization_id=None):
     """Freeze an authorized evidence snapshot before graph execution."""
     root.mkdir(parents=True, exist_ok=True)
     docs = []
@@ -55,6 +55,8 @@ def save_scope(root, run_id, incident_id, logs):
             doc.metadata.get("incident_id")
         ) != incident_id:
             continue
+        if doc.source == "log" and organization_id is not None and doc.metadata.get("organization_id") != organization_id:
+            raise ValueError("Organization scope mismatch")
         # Reuse Day 3 redaction; still not a complete DLP policy.
         record = asdict(doc)
         record["text"] = redact(doc.text)
@@ -66,7 +68,7 @@ def save_scope(root, run_id, incident_id, logs):
     # Explicit rejection instead of silently losing evidence.
     if len(docs) > MAX_DOCUMENTS:
         raise ValueError("Scope too large; narrow incident input")
-    data = canonical({"incident_id": incident_id, "documents": docs})
+    data = canonical({"incident_id": incident_id, "organization_id": organization_id, "documents": docs})
     if len(data.encode()) > MAX_SNAPSHOT_BYTES:
         raise ValueError("Evidence snapshot too large")
     path = scope_path(root, run_id)
@@ -80,11 +82,22 @@ def load_docs(root, state):
     payload = json.loads(path.read_text(encoding="utf-8"))
     if payload["incident_id"] != state["incident_id"]:
         raise ValueError("Scope mismatch")
-    return {d["id"]: EvidenceDocument(**d) for d in payload["documents"]}
+    if payload.get("organization_id") != state.get("organization_id"):
+        raise ValueError("Organization scope mismatch")
+    docs = payload["documents"]
+    for d in docs:
+        if d["source"] == "log" and (
+            d["metadata"].get("incident_id") != state["incident_id"] or
+            (state.get("organization_id") is not None and
+             d["metadata"].get("organization_id") != state["organization_id"])
+        ):
+            raise ValueError("Document scope mismatch")
+    return {d["id"]: EvidenceDocument(**d) for d in docs}
 
 
 class RunState(TypedDict):
     run_id: str
+    organization_id: NotRequired[str]
     incident_id: str
     question: str
     requested_by: str

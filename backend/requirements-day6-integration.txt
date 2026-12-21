@@ -1,0 +1,15 @@
+# Additive dependencies. Keep your existing Day 1–5 requirements installed.
+fastapi
+uvicorn
+sqlalchemy>=2.0,<3
+psycopg[binary]>=3.2,<4
+alembic>=1.13,<2
+python-dotenv
+PyJWT>=2.8,<3
+pwdlib[argon2]
+redis>=5,<8
+httpx
+pytest
+langgraph
+langgraph-checkpoint-sqlite
+mcp
