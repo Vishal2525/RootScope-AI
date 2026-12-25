@@ -1,0 +1,38 @@
+﻿
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.deepeval/
+
+# Runtime data
+backend/day4_data/
+backend/day6_data/
+
+# Local databases
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# Frontend
+node_modules/
+dist/
+playwright-report/
+test-results/
+
+# Logs
+*.log
+
+# AWS private keys
+*.pem
+*.ppk
+
