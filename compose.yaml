@@ -1,0 +1,136 @@
+name: rootscope
+
+services:
+
+  # ------------------------------
+  # PostgreSQL
+  # ------------------------------
+  postgres:
+    image: postgres:17
+
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_USER: rootscope
+      POSTGRES_PASSWORD: ${ROOTSCOPE_DB_PASSWORD:?Database password required}
+      POSTGRES_DB: rootscope
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rootscope -d rootscope"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+    networks:
+      - rootscope-network
+
+  # ------------------------------
+  # Redis
+  # ------------------------------
+  redis:
+    image: redis:7-alpine
+
+    restart: unless-stopped
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+    networks:
+      - rootscope-network
+
+  # ------------------------------
+  # FastAPI Backend
+  # ------------------------------
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+
+    image: rootscope-backend:v1
+
+    restart: unless-stopped
+
+    env_file:
+      - ./backend/.env
+
+    environment:
+      ROOTSCOPE_DB_HOST: postgres
+      ROOTSCOPE_DB_PORT: "5432"
+      ROOTSCOPE_REDIS_URL: redis://redis:6379/0
+      HF_HOME: /home/appuser/.cache/huggingface
+
+    ports:
+      - "127.0.0.1:8000:8000"
+
+    volumes:
+      - ./backend/day4_data:/app/day4_data
+      - ./backend/day6_data:/app/day6_data
+      - ./backend/.hf_cache:/home/appuser/.cache/huggingface
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+    networks:
+      - rootscope-network
+
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+
+    image: rootscope-frontend:v1
+
+    restart: unless-stopped
+
+    ports:
+      - "127.0.0.1:8080:80"
+
+    depends_on:
+      backend:
+        condition: service_healthy
+
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+    networks:
+      - rootscope-network
+  
+# ------------------------------
+# Persistent Storage
+# ------------------------------
+volumes:
+  postgres_data:
+    external: true
+    name: rootscope_pgdata
+
+# ------------------------------
+# Docker Network
+# ------------------------------
+networks:
+  rootscope-network:
+    driver: bridge

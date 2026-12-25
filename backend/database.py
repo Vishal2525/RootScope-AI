@@ -14,8 +14,8 @@ DATABASE_URL = os.getenv("ROOTSCOPE_DATABASE_URL") or URL.create(
     drivername="postgresql+psycopg",
     username="rootscope",
     password=os.environ["ROOTSCOPE_DB_PASSWORD"],
-    host="localhost",
-    port=5433,
+    host=os.getenv("ROOTSCOPE_DB_HOST", "localhost"),
+    port=int(os.getenv("ROOTSCOPE_DB_PORT", "5433")),
     database="rootscope"
 )
 
