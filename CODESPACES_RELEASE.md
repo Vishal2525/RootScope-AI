@@ -55,3 +55,51 @@ development email codes on a shared deployment. For subsequent restarts keep
 using the release override. If needed, set RELEASE_SHA to the previous published
 SHA and repeat the pull and up commands with the same override. The new migrations
 are additive. Avoid downgrading the database as this discards account and file data.
+
+## Vercel gateway on Codespaces port 8080
+
+Keep the Codespaces port private until the gateway checks pass. Generate one
+random secret using `openssl rand -hex 32`. Store it as ORIGIN_SECRET in the
+Vercel project's Production environment before deploying the main branch.
+Do not prefix it with VITE_, commit it, print full Compose or Nginx configuration,
+or put it in a frontend build argument. Leave preview deployments disconnected
+from the live backend. Rotate the value on both sides if exposed.
+
+After the gateway PR is merged and its main image publish succeeds, run the
+following in the existing Codespace on main.
+
+```bash
+git pull --ff-only origin main
+bash scripts/deploy-gateway.sh
+```
+
+Enter the same secret at the hidden prompt. The script checks the running
+backend, saves the old configuration under ~/.config/rootscope, places the secret
+in a separate frontend-only environment file and recreates only the Nginx
+frontend. It deliberately keeps the verified backend release and database.
+Do not copy the local compose.yaml direct-access option into the cloud file.
+Only after direct access returns 403 and the authenticated gateway check passes,
+set port 8080 to Public in the Codespaces Ports panel if you intend to offer
+public access through Vercel. Leave every other port private.
+
+Verify from outside the Codespace with these requests.
+
+```bash
+curl -i https://friendly-halibut-j4g76p75w7xfqx6j-8080.app.github.dev/api/health
+curl -i https://rootscopeai.vercel.app/api/health
+curl -i https://rootscopeai.vercel.app/api/auth/me
+```
+
+Expect 403, 200 with JSON status ok, and 401 respectively. Test login, refresh,
+logout and a small synthetic upload from Vercel. The Vercel API is publicly
+reachable and still relies on application authentication, quotas and rate limits.
+The shared header only authenticates the Vercel proxy to Nginx. Use the Vercel
+site for login. The direct Codespaces UI cannot access the API in protected mode.
+Sleeping Codespaces interrupt API service. If the Codespace name changes, update
+the fixed destination in frontend/vercel.json before deploying again.
+
+On failure, make port 8080 private first. Restore compose.cloud.yaml from the
+printed backup directory and restore the prior gateway.env if it existed.
+Recreate the frontend with the original Compose options. No database downgrade
+is needed for this gateway change. If an older frontend image is used, keep
+the port private because that image does not check the shared header.

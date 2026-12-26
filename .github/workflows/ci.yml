@@ -112,6 +112,8 @@ jobs:
             python -c "import torch, fastapi, sentence_transformers; from main import app; print(app.title)"
       - name: Verify frontend container files
         run: docker run --rm --entrypoint sh rootscope-frontend:ci -c 'test -s /usr/share/nginx/html/index.html'
+      - name: Test API gateway access and header forwarding
+        run: docker run --rm --network none --add-host backend:127.0.0.1 --entrypoint sh -i rootscope-frontend:ci < scripts/test-gateway.sh
       - name: Display Docker images
         run: docker images
 
