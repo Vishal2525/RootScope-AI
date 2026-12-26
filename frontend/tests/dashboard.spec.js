@@ -12,7 +12,14 @@ function mock(){
   const req=route.request(),p=new URL(req.url()).pathname.replace(/^\/api/,''),m=req.method(),payload=req.postDataJSON(),who=users[(req.headers().authorization||'').replace('Bearer ','')];
   const send=(status,data)=>route.fulfill({status,json:data});
   const denied=()=>send(403,{detail:'Insufficient permissions'});const missing=()=>send(404,{detail:'Incident not found'});
+  if(p==='/workspace/activity')return send(200,[]);
+  if(p==='/auth/usage')return send(200,{investigations:5,simultaneous:2,uploads:20,storage_bytes:104857600});
   if(p==='/health')return send(200,{status:'ok'});
+  if(p==='/auth/signup'){
+    expect(payload.organization).toBe('Demo team');
+    expect(payload.password).toBe(payload.confirmation);
+    return send(201,{access_token:'admin'});
+  }
   if(p==='/auth/login') {
     const k=payload.organization_slug==='other-team'?'other':payload.email.split('@')[0];
     return users[k]&&payload.password==='test-password'?send(200,{access_token:k,token_type:'bearer'}):send(401,{detail:'Invalid credentials'});
@@ -44,7 +51,7 @@ function mock(){
  return {setup,fail:()=>{failSearch=true},seed:()=>{items=[{id:I,title:'Payment failure',service:'payment-service',severity:'critical',description:'Timeout',status:'open',created_at:time}];logs=[{id:L,incident_id:I,timestamp:time,service:'payment-service',level:'ERROR',message:'DB_CONN_TIMEOUT',trace_id:'T1'}]}};
 }
 async function login(page,role='engineer',org='rootscope'){
- await page.goto('/');await page.getByLabel('Organization slug').fill(org);await page.getByLabel('Email address').fill((role==='other'?'admin':role)+'@example.com');await page.getByLabel('Password').fill('test-password');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Incident overview'})).toBeVisible();
+ await page.goto('/login');await page.getByLabel('Organization slug').fill(org);await page.getByLabel('Email address').fill((role==='other'?'admin':role)+'@example.com');await page.getByLabel('Password').fill('test-password');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Incident overview'})).toBeVisible();
 }
 test('engineer creates, ingests, searches, investigates and admin approves',async({page})=>{
  const fixture=mock();await fixture.setup(page);await login(page);
@@ -70,7 +77,7 @@ test('service failure is visible rather than a false empty result',async({page})
  const f=mock();f.seed();f.fail();await f.setup(page);await login(page);await page.getByRole('button',{name:'Payment failure',exact:true}).click();await page.getByRole('tab',{name:'Evidence search'}).click();await page.getByLabel('Search query').fill('timeout');await page.getByRole('button',{name:'Search evidence'}).click();await expect(page.getByRole('alert')).toContainText('Evidence service unavailable');await expect(page.getByText('No evidence returned')).toHaveCount(0);
 });
 test('login handles invalid credentials and does not persist the token',async({page})=>{
- const f=mock();await f.setup(page);await page.goto('/');await page.getByLabel('Email address').fill('engineer@example.com');await page.getByLabel('Password').fill('wrong');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('alert')).toContainText('Invalid credentials');await login(page);await page.reload();await expect(page.getByRole('heading',{name:'Sign in'})).toBeVisible();expect(await page.evaluate(()=>Object.keys(localStorage))).toEqual([]);
+ const f=mock();await f.setup(page);await page.goto('/login');await page.getByLabel('Email address').fill('engineer@example.com');await page.getByLabel('Password').fill('wrong');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('alert')).toContainText('Invalid credentials');await login(page);await page.reload();await expect(page.getByRole('heading',{name:'Sign in'})).toBeVisible();expect(await page.evaluate(()=>Object.keys(localStorage))).toEqual([]);
 });
 
 test('empty evidence abstains and admin can reject a review',async({page})=>{
@@ -79,4 +86,41 @@ test('empty evidence abstains and admin can reject a review',async({page})=>{
  await page.getByRole('tab',{name:'Investigation'}).click();await page.getByLabel('Investigation question').fill('What failed?');await page.getByRole('button',{name:'Run investigation'}).click();await expect(page.getByText('insufficient evidence',{exact:true})).toBeVisible();await expect(page.getByText('No grounded hypothesis available.')).toBeVisible();
  // Seed the test fixture before exercising the separate review path.
  f.seed();await page.getByRole('tab',{name:'Agent runs'}).click();await page.getByLabel('Agent question').fill('Investigate timeout');await page.getByRole('button',{name:'Start agent run'}).click();await page.getByRole('button',{name:'Reject plan'}).click();await expect(page.getByText('Remediation executed:')).toContainText('false');await expect(page.getByText('rejected',{exact:true})).toHaveCount(2);
+});
+
+test('signup opens the new organization immediately',async({page})=>{
+ await mock().setup(page);
+ await page.goto('/login');
+ await page.getByRole('link',{name:'Create an account'}).click();
+ await page.getByLabel('Full name').fill('Demo Owner');
+ await page.getByLabel('Email address').fill('owner@example.test');
+ await page.getByLabel('Organization (optional)').fill('Demo team');
+ await page.locator('#new-password').fill('Example!only123');
+ await page.getByLabel('Confirm password').fill('wrong');
+ const submit=page.getByRole('button',{name:'Create account'});
+ await expect(submit).toBeDisabled();
+ await page.getByLabel('Confirm password').fill('Example!only123');
+ await submit.click();
+ await expect(page.getByRole('heading',{name:'Incident overview'})).toBeVisible();
+ await expect(page.locator('.workspace strong')).toHaveText('Demo team');
+});
+
+test('workspace navigation and responsive layout',async({page})=>{
+ const fixture=mock();fixture.seed();await fixture.setup(page);await login(page,'admin');
+ for(const width of [1440,1280,768,390]){
+   await page.setViewportSize({width,height:900});
+   await expect(page.locator('.stats')).toBeVisible();
+   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+   if(process.env.CAPTURE)await page.screenshot({path:'../screenshots/dashboard-'+width+'.png'});
+ }
+ await page.setViewportSize({width:1440,height:900});
+ for(const path of ['new','incidents','upload','agents','history','reports','approvals','usage','metrics','dashboard']){
+   await page.locator('.dashnav a[href="/'+path+'"]').click();
+   await expect(page).toHaveURL(new RegExp('/'+path+'$'));
+ }
+ for(const name of ['Team Members','Settings']){
+   await page.getByRole('button',{name,exact:true}).click();
+   await expect(page.getByRole('dialog')).toBeVisible();
+   await page.getByRole('button',{name:'Close',exact:true}).click();
+ }
 });

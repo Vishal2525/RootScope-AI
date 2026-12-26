@@ -13,7 +13,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from database import get_db
-from db_models import AgentRun, Approval
+from db_models import AgentRun, Approval, Investigation
 from permissions import Permission, require_permission
 from day4_api import RunStart, Decision
 from day4_workflow import make_graph, save_scope, now, digest
@@ -116,6 +116,8 @@ def create_agent_router(data_dir=None, tool_reader=None):
                 snap = graph.get_state(cfg)
                 if snap.values:
                     view(snap, run)
+                    if snap.values.get("mode", "single") != request.mode:
+                        raise HTTPException(409, "Request ID already used for another mode")
                     if snap.next and not snap.interrupts:
                         graph.invoke(None, config=cfg)
                 else:
@@ -124,13 +126,48 @@ def create_agent_router(data_dir=None, tool_reader=None):
                                    evidence_logs(db, scope), str(run.organization_id))
                     except ValueError:
                         raise HTTPException(413, "Evidence scope invalid or too large") from None
-                    graph.invoke({"run_id": str(run.id), "organization_id": str(run.organization_id),
-                                  "incident_id": str(run.incident_id), "question": question,
-                                  "requested_by": str(user.id), "attempts": 0, "status": "running",
-                                  "hits": [], "ledger": []}, config=cfg)
+                    from quotas import reserve
+                    with reserve(db, user.principal):
+                        graph.invoke({"run_id": str(run.id), "organization_id": str(run.organization_id),
+                                      "incident_id": str(run.incident_id), "question": question,
+                                      "requested_by": str(user.id), "attempts": 0, "status": "running", "mode": request.mode,
+                                      "hits": [], "ledger": []}, config=cfg)
                 current = view(graph.get_state(cfg), run)
                 persist_approval(db, run, current)
                 return current
+
+    @router.get("/workspace/activity")
+    def activity(user=Depends(read), db=Depends(get_db),
+                 rf=Depends(get_retriever_factory), lf=Depends(get_llm_factory)):
+        """Recent organization activity. Never return checkpoint contents or prompts."""
+        org = user.organization_id
+        events = [dict(kind="report", id=key, incident_id=incident, created=created,
+                       status="completed") for key, incident, created in db.execute(
+            select(Investigation.id, Investigation.incident_id, Investigation.created_at)
+            .where(Investigation.organization_id == org)
+            .order_by(Investigation.created_at.desc()).limit(50))]
+        runs = db.scalars(select(AgentRun).where(AgentRun.organization_id == org)
+                          .order_by(AgentRun.created_at.desc()).limit(50)).all()
+        if runs and Path(checkpoint_db).is_file():
+            with SqliteSaver.from_conn_string(checkpoint_db) as saver:
+                graph = build(saver, rf, lf)
+                for run in runs:
+                    snap = graph.get_state(config(run))
+                    state = view(snap, run) if snap.values else {}
+                    events.append(dict(kind="agent", id=run.id, incident_id=run.incident_id,
+                        created=run.created_at, status=state.get("status", "unavailable"),
+                        mode=state.get("mode", "single"),
+                        timings=[dict(role=f["role"], ms=f["latency_ms"]) for f in state.get("findings", [])]))
+        return sorted(events, key=lambda e: e["created"], reverse=True)[:50]
+
+    @router.get("/workspace/reports/{key}")
+    def saved_report(key: UUID, user=Depends(read), db=Depends(get_db)):
+        report = db.scalar(select(Investigation).where(Investigation.id == key,
+                           Investigation.organization_id == user.organization_id))
+        if report is None:
+            raise HTTPException(404, "Report unavailable")
+        scoped(db, user, report.incident_id)
+        return report.result
 
     @router.get("/agent-runs/{run_id}")
     def inspect(run_id: UUID, user=Depends(read), db=Depends(get_db),

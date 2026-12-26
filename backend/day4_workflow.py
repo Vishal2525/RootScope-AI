@@ -5,7 +5,10 @@ from dataclasses import asdict
 from functools import wraps
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Annotated
+from operator import add
+from langgraph.types import Send
+import specialists
 from uuid import UUID, uuid5, NAMESPACE_URL
 from typing_extensions import TypedDict, NotRequired
 
@@ -96,6 +99,10 @@ def load_docs(root, state):
 
 
 class RunState(TypedDict):
+    mode: NotRequired[str]
+    assignments: NotRequired[dict]
+    supervisor_status: NotRequired[str]
+    findings: Annotated[list[dict], add]
     run_id: str
     organization_id: NotRequired[str]
     incident_id: str
@@ -212,8 +219,12 @@ def make_graph(checkpointer, root, retriever_factory, llm_factory,
         ) for item in state["hits"]]
         try:
             with span("agent_investigator_call"):
+                question = state["question"]
+                if state.get("mode") == "multi":
+                    current = [f for f in state["findings"] if f["attempt"] == state["attempts"]]
+                    question += " Reconcile conflicting observations against original evidence. " + canonical(current)
                 result = investigate(
-                    state["incident_id"], state["question"],
+                    state["incident_id"], question,
                     hits, llm_factory
                 )
             # Bounded, sanitized Day 3 evidence snapshot belongs to report.
@@ -226,6 +237,23 @@ def make_graph(checkpointer, root, retriever_factory, llm_factory,
                         "result": "error",
                         "attempt": state["attempts"]
                     }]}
+
+    def supervisor(state):
+        by_id = load_docs(root, state)
+        docs = [by_id[h["id"]] for h in state["hits"]]
+        tasks, status = specialists.supervise(llm_factory, state["question"], docs)
+        return {"assignments": tasks, "supervisor_status": status}
+
+    def delegate(state):
+        return [Send("specialist", {**state, "role": role})
+                for role in state["assignments"]] or "analyze"
+
+    def specialist(state):
+        by_id = load_docs(root, state)
+        role = state["role"]
+        docs = {key: by_id[key].text for key in state["assignments"][role]}
+        finding = specialists.consult(llm_factory, role, state["question"], docs)
+        return {"findings": [dict(finding, attempt=state["attempts"])]}
 
     @traced_node("agent_route")
     def route(state) -> Literal["retrieve", "propose", "partial"]:
@@ -246,6 +274,8 @@ def make_graph(checkpointer, root, retriever_factory, llm_factory,
             "missing_evidence": a["missing_evidence"],
             "risk": a["risk_level"]
         }
+        if state.get("mode") == "multi":
+            plan["specialist_advice"] = specialists.remediation(llm_factory, a)
         # Approval is for the plan as a document; not for executing tools.
         proposal = {
             "approval_id": str(uuid5(NAMESPACE_URL, state["run_id"])),
@@ -303,7 +333,13 @@ def make_graph(checkpointer, root, retriever_factory, llm_factory,
         b.add_node(name, fn)
     b.add_edge(START, "gather")
     b.add_edge("gather", "retrieve")
-    b.add_edge("retrieve", "analyze")
+    b.add_node("supervisor", supervisor)
+    b.add_node("specialist", specialist)
+    b.add_conditional_edges("retrieve", lambda s: "supervisor"
+                            if s.get("mode") == "multi" and not s["tool_error"] else "analyze",
+                            ["supervisor", "analyze"])
+    b.add_conditional_edges("supervisor", delegate, ["specialist", "analyze"])
+    b.add_edge("specialist", "analyze")
     b.add_conditional_edges("analyze", route, {
         "retrieve": "retrieve", "propose": "propose", "partial": "partial"
     })

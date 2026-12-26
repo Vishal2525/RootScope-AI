@@ -16,24 +16,51 @@ export function message(error) {
 }
 const esc = encodeURIComponent;
 export function makeApi(token, expired) {
-  async function call(method, path, data, signal) {
+  let refreshing;
+  const identity = jwt => JSON.parse(atob(jwt.split('.')[1].replaceAll('-','+').replaceAll('_','/')));
+  async function rotate(current){
+    const {data}=await http.post('/auth/refresh',null,{headers:{'X-RootScope':'browser'}});
+    const before=identity(current),after=identity(data.access_token);
+    if(before.sub!==after.sub||before.organization_id!==after.organization_id)throw Error('Account changed');
+    token=data.access_token;
+  }
+  async function call(method, path, data, signal, retry=true) {
+    const sent=token;
     try {
       const response = await http.request({method, url:path, data, signal, headers: token ? {Authorization:'Bearer '+token} : {}});
       return response.data;
     } catch (error) {
-      if (error.response?.status === 401 && token) expired?.();
+      if(error.response?.status===401 && token){
+        if(retry && path!=='/auth/logout'){
+          try{
+            if(sent===token){
+              refreshing??=rotate(sent).finally(()=>{refreshing=null});
+              await refreshing;
+            }
+            return call(method,path,data,signal,false);
+          }catch{expired?.()}
+        }else expired?.();
+      }
       throw error;
     }
   }
   const base = id => '/incidents/' + esc(id);
   return {
+    account: call,
     login: credentials => call('POST','/auth/login',credentials),
+    logout: () => call('POST','/auth/logout'),
+    usage: () => call('GET','/auth/usage'),
     me: () => call('GET','/auth/me'),
     health: () => call('GET','/health'),
     incidents: signal => call('GET','/incidents',undefined,signal),
     incident: (id,signal) => call('GET',base(id),undefined,signal),
     create: data => call('POST','/incidents',data),
     patch: (id,data) => call('PATCH',base(id),data),
+    files: id => call('GET',base(id)+'/files'),
+    upload: (id,data) => call('POST',base(id)+'/files',data),
+    preview: (id,key) => call('GET',base(id)+'/files/'+esc(key)+'/preview'),
+    retryFile: (id,key) => call('POST',base(id)+'/files/'+esc(key)+'/retry'),
+    removeFile: (id,key) => call('DELETE',base(id)+'/files/'+esc(key)),
     logs: (id,signal) => call('GET',base(id)+'/logs',undefined,signal),
     traces: (id,signal) => call('GET',base(id)+'/traces',undefined,signal),
     addRaw: (id,data) => call('POST',base(id)+'/logs/raw',data),

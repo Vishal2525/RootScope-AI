@@ -96,6 +96,8 @@ class GroqClient:
 
     def _make_request(self, client, body):
 
+        if not isinstance(self.transport, httpx.MockTransport):
+            reserve_provider(body)
         # Each attempt gets an individual trace span.
         with span("groq_api_attempt"):
 
@@ -243,3 +245,35 @@ def get_llm_client():
         os.getenv("GROQ_API_KEY", ""),
         os.getenv("GROQ_MODEL", "")
     )
+
+def reserve_provider(body, factory=None):
+    """Charge a conservative estimate for every attempt, including retries."""
+    from database import SessionLocal
+    from db_models import ProviderBudget as Budget
+    from sqlalchemy import update
+    from sqlalchemy.exc import SQLAlchemyError
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+    day = int(time.time()) // 86400
+    tokens = 256 + body["max_completion_tokens"] + sum(
+        len(msg["content"].encode()) for msg in body["messages"])
+    # Configure an upper bound covering the higher of prompt and completion prices.
+    rate = int(os.getenv("MAX_MICRO_USD_PER_TOKEN", "10"))
+    cost = tokens * rate
+    if rate < 1:
+        raise ProviderConfigurationError("Invalid token price")
+    try:
+        with (factory or SessionLocal).begin() as db:
+            insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+            db.execute(insert(Budget).values(day=day, tokens=0, micro_usd=0)
+                       .on_conflict_do_nothing(index_elements=["day"]))
+            result = db.execute(update(Budget).where(
+                Budget.day == day,
+                Budget.tokens <= int(os.getenv("GLOBAL_DAILY_TOKENS", "250000")) - tokens,
+                Budget.micro_usd <= int(os.getenv("GLOBAL_DAILY_MICRO_USD", "2500000")) - cost
+            ).values(tokens=Budget.tokens + tokens, micro_usd=Budget.micro_usd + cost))
+            if result.rowcount != 1:
+                raise ProviderFailure("Daily provider budget exhausted")
+    except SQLAlchemyError:
+        raise ProviderFailure("Provider accounting unavailable") from None

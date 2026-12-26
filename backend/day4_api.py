@@ -29,6 +29,7 @@ from day5_observability import span
 # =============================================
 
 class RunStart(BaseModel):
+    mode: Literal["single", "multi"] = "single"
 
     request_id: UUID
 

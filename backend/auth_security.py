@@ -52,7 +52,8 @@ def verify_password(
 def create_access_token(
     user_id: UUID,
     organization_id: UUID,
-    expires_in: timedelta = timedelta(minutes=15)
+    expires_in: timedelta = timedelta(minutes=15),
+    session_id: UUID | None = None
 ) -> str:
 
     now = datetime.now(timezone.utc)
@@ -68,6 +69,8 @@ def create_access_token(
         "token_use": "access"
     }
 
+    if session_id:
+        payload["sid"] = str(session_id)
     return jwt.encode(
         payload,
         SECRET_KEY,
