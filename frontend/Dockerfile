@@ -23,6 +23,7 @@ FROM nginx:alpine
 
 # Copy custom Nginx configuration
 COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY --chmod=755 configure-origin.sh /docker-entrypoint.d/40-rootscope-origin.sh
 
 # Copy only compiled frontend files
 COPY --from=builder /app/dist /usr/share/nginx/html

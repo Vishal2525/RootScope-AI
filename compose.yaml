@@ -105,6 +105,9 @@ services:
       dockerfile: Dockerfile
 
     image: rootscope-frontend:v1
+    # Local loopback development only. Never enable this in compose.cloud.yaml.
+    environment:
+      ROOTSCOPE_LOCAL_DIRECT_API: "1"
 
     restart: unless-stopped
 
