@@ -270,3 +270,70 @@ class AgentRun(BaseFields, Base):
         UniqueConstraint("organization_id", "incident_id", "id"),
         UniqueConstraint("organization_id", "requested_by", "request_id"),
     )
+
+
+class PersonalAccount(Base):
+    __tablename__ = "personal_accounts"
+    email: Mapped[str] = mapped_column(String(255), primary_key=True)
+    full_name: Mapped[str] = mapped_column(String(100))
+    owner_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"), unique=True)
+    digest: Mapped[str | None] = mapped_column(String(64), unique=True)
+    expires: Mapped[int]
+    pending_hash: Mapped[str | None] = mapped_column(String(512))
+
+
+class InvestigationSlot(BaseFields, Base):
+    __tablename__ = "investigation_slots"
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    started: Mapped[int]
+    active: Mapped[bool]
+
+
+class ProviderBudget(Base):
+    __tablename__ = "provider_budget"
+    day: Mapped[int] = mapped_column(primary_key=True)
+    tokens: Mapped[int]
+    micro_usd: Mapped[int]
+
+
+class EvidenceFile(BaseFields, Base):
+    __tablename__ = "evidence_files"
+    organization_id: Mapped[UUID]
+    incident_id: Mapped[UUID]
+    uploader: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(String(160))
+    digest: Mapped[str | None] = mapped_column(String(64))
+    original: Mapped[bytes] = mapped_column(deferred=True)
+    size: Mapped[int]
+    uploaded: Mapped[int]
+    status: Mapped[str] = mapped_column(String(20))
+    records: Mapped[list] = mapped_column(JSON)
+    __table_args__ = (
+        ForeignKeyConstraint(["organization_id", "incident_id"], ["incidents.organization_id", "incidents.id"]),
+        UniqueConstraint("organization_id", "incident_id", "digest"),
+    )
+
+
+class LoginSession(BaseFields, Base):
+    __tablename__ = "login_sessions"
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    digest: Mapped[str] = mapped_column(String(64), unique=True)
+    expires: Mapped[int]
+    revoked: Mapped[bool]
+
+
+class Membership(Base):
+    __tablename__ = "memberships"
+    member_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    principal: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    owner: Mapped[bool]
+    active: Mapped[bool]
+
+
+class Invitation(BaseFields, Base):
+    __tablename__ = "invitations"
+    organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id"))
+    email: Mapped[str] = mapped_column(String(255))
+    role: Mapped[str] = mapped_column(String(20))
+    digest: Mapped[str] = mapped_column(String(64), unique=True)
+    expires: Mapped[int]

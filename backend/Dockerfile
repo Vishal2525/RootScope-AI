@@ -12,7 +12,7 @@ WORKDIR /app
 # 4. System dependencies
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-    libgomp1 \
+    tesseract-ocr libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 # 5. Copy dependency file

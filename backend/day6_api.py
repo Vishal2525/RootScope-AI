@@ -108,9 +108,12 @@ def scoped_logs(db, scope):
 
 
 def evidence_logs(db, scope):
+    from uploads import file_logs, mask
     # Include trusted organization metadata for evidence and MCP validation.
     return [{**log_view(row).model_dump(mode="json"),
-             "organization_id": str(row.organization_id)} for row in scoped_logs(db, scope)]
+             "message": mask(row.message), "service": mask(row.service),
+             "trace_id": mask(row.trace_id) if row.trace_id else None,
+             "organization_id": str(row.organization_id)} for row in scoped_logs(db, scope)] + file_logs(db, scope)
 
 
 def documents_for(db, scope):
@@ -216,7 +219,8 @@ def investigate_incident(incident_id: str, request: SearchRequest, user=Depends(
                          lf=Depends(get_llm_factory), limiter=Depends(get_rate_limiter)):
     scope = scoped(db, user, incident_id)
     rate(limiter, user, "investigate", 5)
-    with tenant_observation(scope.organization_id), span("investigation_request"):
+    from quotas import reserve
+    with reserve(db, user.principal), tenant_observation(scope.organization_id), span("investigation_request"):
         logs, documents = documents_for(db, scope)
         db.rollback()
         try:

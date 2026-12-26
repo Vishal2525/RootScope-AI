@@ -61,6 +61,10 @@ services:
       - ./backend/.env
 
     environment:
+      DAILY_INVESTIGATIONS: ${DAILY_INVESTIGATIONS:-5}
+      MAX_SIMULTANEOUS: ${MAX_SIMULTANEOUS:-2}
+      DAILY_UPLOADS: ${DAILY_UPLOADS:-20}
+      STORAGE_MB: ${STORAGE_MB:-100}
       ROOTSCOPE_DB_HOST: postgres
       ROOTSCOPE_DB_PORT: "5432"
       ROOTSCOPE_REDIS_URL: redis://redis:6379/0
